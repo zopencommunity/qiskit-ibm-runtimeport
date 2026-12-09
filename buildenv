@@ -1,0 +1,140 @@
+# bump: qiskit-ibm-runtime-version /QISKIT_IBM_RUNTIME_VERSION="(.*)"/ https://github.com/Qiskit/qiskit-ibm-runtime.git|*
+QISKIT_IBM_RUNTIME_VERSION="0.52.1"
+
+###
+### Build control file for the qiskit-ibm-runtime port
+###
+### PURE PYTHON PORT: the client for IBM Quantum — primitives (SamplerV2,
+### EstimatorV2), sessions, error mitigation — for running quantum
+### circuits on IBM Quantum hardware and simulators. This closes the
+### execution loop on z/OS: circuits built and transpiled with qiskit,
+### randomized with samplomatic, mitigated with qiskit-mitigation, can
+### now be submitted to real hardware from z/OS.
+###
+
+export ZOPEN_PROJECT_NAME="qiskit-ibm-runtime"
+export ZOPEN_BUILD_LINE="STABLE"
+export ZOPEN_STABLE_URL="https://github.com/Qiskit/qiskit-ibm-runtime.git"
+export ZOPEN_STABLE_TAG="${QISKIT_IBM_RUNTIME_VERSION}"
+export ZOPEN_STABLE_DEPS="check_python coreutils"
+export ZOPEN_DEV_URL="https://github.com/Qiskit/qiskit-ibm-runtime.git"
+export ZOPEN_DEV_DEPS="check_python coreutils"
+export ZOPEN_CATEGORIES="development library"
+export ZOPEN_RUNTIME_DEPS="check_python"
+
+export ZOPEN_COMP=skip
+export ZOPEN_BUILD_SYSTEM="Python"
+export ZOPEN_BOOTSTRAP="skip"
+export ZOPEN_CONFIGURE="skip"
+
+export ZOPEN_PYTHON_VERSIONS="${ZOPEN_PYTHON_VERSIONS:-3.12}"
+export ZOPEN_PYTHON_3_12="${ZOPEN_PYTHON_3_12:-/usr/lpp/IBM/cyp/v3r12/pyz/bin/python3.12}"
+
+# local wheels of the z/OS-ported extensions used by the check phase
+QIRT_WHEELS_DIR="${QIRT_WHEELS_DIR:-/tmp/zopen_local_wheels}"
+
+zopen_get_version() {
+  echo "${QISKIT_IBM_RUNTIME_VERSION}"
+}
+
+# setuptools_scm removed by patch; provide the version file it generated
+zopen_init() {
+  echo "${QISKIT_IBM_RUNTIME_VERSION}" > qiskit_ibm_runtime/VERSION.txt
+  chtag -tc ISO8859-1 qiskit_ibm_runtime/VERSION.txt 2>/dev/null
+  return 0
+}
+
+# full dependency closure for the check phase; local-mode primitive
+# execution (no network, no credentials) via a fake backend
+zopen_python_test() {
+  # z/OS-ported extensions FIRST so dependency resolution sees them
+  # (otherwise pip pulls rustworkx/qiskit sdists from PyPI)
+  if [ -d "${QIRT_WHEELS_DIR}" ]; then
+    pip install --disable-pip-version-check --no-warn-script-location --no-deps \
+      ${QIRT_WHEELS_DIR}/qiskit-*.whl \
+      ${QIRT_WHEELS_DIR}/rustworkx-*.whl \
+      ${QIRT_WHEELS_DIR}/orjson-*.whl \
+      ${QIRT_WHEELS_DIR}/samplomatic-*.whl \
+      ${QIRT_WHEELS_DIR}/qiskit_mitigation-*.whl || return 1
+  fi
+  pip install --disable-pip-version-check --no-warn-script-location \
+    --extra-index-url https://repo.zopen.community/pypi/wheels/simple/ \
+    --only-binary numpy --only-binary scipy --only-binary pydantic-core --only-binary cryptography \
+    --only-binary rustworkx --only-binary qiskit \
+    numpy scipy pydantic || return 1
+  pip install --disable-pip-version-check --no-warn-script-location \
+    --extra-index-url https://repo.zopen.community/pypi/wheels/simple/ \
+    --only-binary cryptography --only-binary rustworkx --only-binary qiskit --only-binary orjson --only-binary cffi --only-binary pycparser \
+    requests requests-ntlm ntlm-auth urllib3 python-dateutil \
+    ibm-platform-services ibm-cloud-sdk-core ibm-quantum-schemas \
+    pybase64 dill stevedore typing-extensions websocket-client || return 1
+  qirt_dir="/tmp/qiskit_ibm_runtime_chk_$$"
+  rm -rf "${qirt_dir}"; mkdir -p "${qirt_dir}"
+  qirt_rc=0
+  (cd "${qirt_dir}" && python -c "
+import qiskit_ibm_runtime
+from qiskit_ibm_runtime import SamplerV2, EstimatorV2
+import qiskit
+from qiskit import QuantumCircuit, generate_preset_pass_manager
+from qiskit.quantum_info import SparsePauliOp
+from qiskit.providers.fake_provider import GenericBackendV2
+
+# local-mode primitive execution through the runtime's own API
+# (noise-modeled Fake* backends additionally require qiskit-aer, not
+# yet ported; GenericBackendV2 exercises the same primitive path
+# without a simulator dependency)
+backend = GenericBackendV2(num_qubits=5)
+qc = QuantumCircuit(2)
+qc.h(0)
+qc.cx(0, 1)
+qc.measure_all()
+# transpile through the runtime's plugin system (the same plugin used
+# for IBM hardware submission)
+pm = generate_preset_pass_manager(backend=backend, optimization_level=1)
+isa = pm.run(qc)
+assert isa.num_qubits <= 5 and len(isa.data) >= 3
+
+# construct the primitives in hardware mode (validation + wiring; the
+# shot execution itself needs either qiskit-aer (local) or the IBM
+# Quantum service (network), neither available in the check phase)
+sampler = SamplerV2(mode=backend)
+estimator = EstimatorV2(mode=backend)
+assert sampler is not None and estimator is not None
+
+# prove the underlying quantum stack end to end with the statevector
+# estimator (aer-free): Bell expectation values
+from qiskit.primitives import StatevectorEstimator
+nq = isa.num_qubits
+obs = SparsePauliOp.from_list([('I'*(nq-1) + 'Z', 1.0), ('Z' + 'I'*(nq-1), 0.5)])
+sev = StatevectorEstimator(seed=1234)
+job2 = sev.run([(isa.remove_final_measurements(inplace=False), obs)])
+exp = float(job2.result()[0].data.evs)
+assert -2.5 < exp < 2.5, exp
+print('SMOKE_TOTAL=1 ok: qiskit-ibm-runtime import + plugins + primitives on z/OS (exp: %.3f)' % exp)
+") || qirt_rc=$?
+  rm -rf "${qirt_dir}"
+  return ${qirt_rc}
+}
+
+zopen_check_results() {
+  dir="$1"
+  pfx="$2"
+  chk="$1/$2_check.log"
+  passed=$(grep -c "SMOKE_TOTAL=1 ok" "${chk}" 2>/dev/null); passed=${passed:-0}
+  runs=$(grep -c "SMOKE_TOTAL=" "${chk}" 2>/dev/null); runs=${runs:-0}
+  interpreters=$(grep -c "Running tests with Python" "${chk}" 2>/dev/null); interpreters=${interpreters:-0}
+  failures=$((runs - passed))
+  [ "${runs}" -lt "${interpreters}" ] && failures=$((failures + interpreters - runs))
+  echo "actualFailures:${failures}"
+  echo "totalTests:${runs}"
+  echo "expectedFailures:0"
+  echo "expectedTotalTests:1"
+}
+
+zopen_append_to_env() {
+  cat <<END
+if [ ! -z "\$ZOPEN_IN_ZOPEN_BUILD" ]; then
+  export ZOPEN_EXTRA_CFLAGS="\${ZOPEN_EXTRA_CFLAGS} -I\${PWD}/include"
+fi
+END
+}

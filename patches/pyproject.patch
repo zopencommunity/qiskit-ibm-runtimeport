@@ -1,0 +1,24 @@
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -42,12 +42,6 @@
+ include-package-data = true
+ zip-safe = false
+ 
+-[tool.setuptools_scm]
+-root = "."
+-version_file = "qiskit_ibm_runtime/VERSION.txt"
+-version_scheme = "release-branch-semver"
+-fallback_version = "0.52.1"
+-
+ [tool.mypy]
+ python_version = "3.10"
+ packages = ["qiskit_ibm_runtime", "test"]
+@@ -158,7 +152,7 @@
+ 
+ [project]
+ name = "qiskit-ibm-runtime"
+-dynamic = [ "version" ]
++version = "0.52.1"
+ description = "IBM Quantum client for IBM Quantum Compute (formerly Qiskit Runtime)."
+ readme = {file = "README.md", content-type = "text/markdown"}
+ authors = [
