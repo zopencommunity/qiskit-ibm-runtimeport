@@ -1,5 +1,5 @@
 # bump: qiskit-ibm-runtime-version /QISKIT_IBM_RUNTIME_VERSION="(.*)"/ https://github.com/Qiskit/qiskit-ibm-runtime.git|*
-QISKIT_IBM_RUNTIME_VERSION="0.52.1"
+QISKIT_IBM_RUNTIME_VERSION="0.53.0"
 
 ###
 ### Build control file for the qiskit-ibm-runtime port
